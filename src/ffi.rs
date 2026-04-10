@@ -7,6 +7,10 @@
 use crate::error::{MediaInfoError, Result};
 use libloading::{Library, Symbol};
 use std::ffi::c_void;
+#[cfg(not(windows))]
+use std::ffi::CString;
+#[cfg(not(windows))]
+use std::os::raw::c_char;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -42,10 +46,15 @@ type MediaInfoClose = unsafe extern "system" fn(handle: *mut c_void);
 #[cfg(not(windows))]
 type MediaInfoClose = unsafe extern "C" fn(handle: *mut c_void);
 
+// On Windows, MediaInfo_Open takes a UTF-16 wchar_t* and handles Unicode
+// paths correctly. On Unix, the wchar_t* variant expects UTF-32 but the
+// library's internal path handling mangles non-ASCII code points, so we
+// use MediaInfoA_Open (UTF-8 char*) instead. See
+// https://github.com/MediaArea/MediaInfoLib public API docs for details.
 #[cfg(windows)]
 type MediaInfoOpen = unsafe extern "system" fn(handle: *mut c_void, file: WCharPtr) -> usize;
 #[cfg(not(windows))]
-type MediaInfoOpen = unsafe extern "C" fn(handle: *mut c_void, file: WCharPtr) -> usize;
+type MediaInfoOpen = unsafe extern "C" fn(handle: *mut c_void, file: *const c_char) -> usize;
 
 #[cfg(windows)]
 type MediaInfoOption =
@@ -135,7 +144,10 @@ impl MediaInfoLib {
         let new_fn = load_symbol!(library, b"MediaInfo_New\0", MediaInfoNew);
         let delete_fn = load_symbol!(library, b"MediaInfo_Delete\0", MediaInfoDelete);
         let close_fn = load_symbol!(library, b"MediaInfo_Close\0", MediaInfoClose);
+        #[cfg(windows)]
         let open_fn = load_symbol!(library, b"MediaInfo_Open\0", MediaInfoOpen);
+        #[cfg(not(windows))]
+        let open_fn = load_symbol!(library, b"MediaInfoA_Open\0", MediaInfoOpen);
         let option_fn = load_symbol!(library, b"MediaInfo_Option\0", MediaInfoOption);
         let inform_fn = load_symbol!(library, b"MediaInfo_Inform\0", MediaInfoInform);
         let open_buffer_init_fn = load_symbol!(
@@ -225,9 +237,24 @@ impl MediaInfoLib {
     /// Opens a file for analysis.
     ///
     /// Returns the number of streams found, or 0 on error.
+    #[cfg(windows)]
     pub fn open(&self, handle: *mut c_void, filename: &str) -> usize {
         let wchar_filename = str_to_wchar(filename);
         unsafe { (self.open)(handle, wchar_filename.as_ptr()) }
+    }
+
+    /// Opens a file for analysis.
+    ///
+    /// Returns the number of streams found, or 0 on error.
+    #[cfg(not(windows))]
+    pub fn open(&self, handle: *mut c_void, filename: &str) -> usize {
+        // MediaInfoA_Open expects UTF-8. CString::new only fails if the
+        // input contains an interior NUL byte, which cannot occur in a
+        // valid filesystem path on Unix.
+        let Ok(cstr) = CString::new(filename) else {
+            return 0;
+        };
+        unsafe { (self.open)(handle, cstr.as_ptr()) }
     }
 
     /// Sets or retrieves a MediaInfo option.
