@@ -604,16 +604,7 @@ impl MediaInfo {
     /// }
     /// ```
     pub fn can_parse(library_file: Option<&Path>) -> bool {
-        match Self::load_library(library_file, None) {
-            Ok((lib, _version_str, _version)) => {
-                // Create then drop a handle so we exercise both ends of
-                // the FFI before declaring the library usable.
-                let handle = MediaInfoHandle::new(lib);
-                drop(handle);
-                true
-            }
-            Err(_) => false,
-        }
+        Self::load_library(library_file, None).is_ok()
     }
 
     /// Loads the underlying library and returns its raw version string
@@ -645,7 +636,7 @@ impl MediaInfo {
     /// }
     /// ```
     pub fn library_version(library_file: Option<&Path>) -> Result<(String, LibVersion)> {
-        let (_lib, version_number, version) = Self::load_library(library_file, None)?;
+        let (_handle, version_number, version) = Self::load_library(library_file, None)?;
         Ok((version_number, version))
     }
 
@@ -844,12 +835,10 @@ impl MediaInfo {
             return Self::parse_to_string_from_url_unlocked(&path_str, options);
         }
 
-        let (lib, version_number, version) = Self::load_library(
+        let (handle, version_number, version) = Self::load_library(
             options.library_file.as_deref(),
             options.library_search_dir.as_deref(),
         )?;
-
-        let handle = MediaInfoHandle::new(lib);
 
         Self::configure_parse_options(&handle, &version, &version_number, options);
         Self::configure_output_options(&handle, &version, options);
@@ -881,12 +870,10 @@ impl MediaInfo {
     }
 
     fn parse_to_string_from_url_unlocked(url: &str, options: &ParseOptions) -> Result<String> {
-        let (lib, version_number, version) = Self::load_library(
+        let (handle, version_number, version) = Self::load_library(
             options.library_file.as_deref(),
             options.library_search_dir.as_deref(),
         )?;
-
-        let handle = MediaInfoHandle::new(lib);
 
         Self::configure_parse_options(&handle, &version, &version_number, options);
         Self::configure_output_options(&handle, &version, options);
@@ -1052,12 +1039,10 @@ impl MediaInfo {
         let file_size = reader.seek(SeekFrom::End(0))?;
         reader.seek(SeekFrom::Start(0))?;
 
-        let (lib, version_number, version) = Self::load_library(
+        let (handle, version_number, version) = Self::load_library(
             options.library_file.as_deref(),
             options.library_search_dir.as_deref(),
         )?;
-
-        let handle = MediaInfoHandle::new(lib);
 
         Self::configure_parse_options(&handle, &version, &version_number, options);
         Self::configure_output_options(&handle, &version, options);
@@ -1321,7 +1306,7 @@ impl MediaInfo {
     fn load_library(
         library_file: Option<&Path>,
         library_search_dir: Option<&Path>,
-    ) -> Result<(Arc<MediaInfoLib>, String, LibVersion)> {
+    ) -> Result<(MediaInfoHandle, String, LibVersion)> {
         let search_dir = library_search_dir
             .map(PathBuf::from)
             .or_else(Self::default_library_search_dir);
@@ -1334,18 +1319,14 @@ impl MediaInfo {
 
         let lib = Arc::new(MediaInfoLib::load_from_paths(&paths)?);
 
-        // A throwaway handle is the cheapest way to read the version
-        // option without committing to a real parse.
-        let handle = lib.new_handle();
-        let version_str = lib.option(handle, "Info_Version", "");
-        lib.close_handle(handle);
-        lib.delete_handle(handle);
+        let handle = MediaInfoHandle::new(lib);
+        let version_str = handle.option("Info_Version", "");
 
         let version_number = Self::extract_version_number(&version_str)?;
         let version =
             LibVersion::parse(&version_number).ok_or(MediaInfoError::VersionDetectionFailed)?;
 
-        Ok((lib, version_number, version))
+        Ok((handle, version_number, version))
     }
 
     fn default_library_search_dir() -> Option<PathBuf> {
