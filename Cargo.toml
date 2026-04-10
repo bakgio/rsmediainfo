@@ -1,0 +1,40 @@
+[package]
+name = "rsmediainfo"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.79"
+description = "Rust wrapper for MediaInfo library"
+authors = ["bakgio"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/bakgio/rsmediainfo"
+readme = "README.md"
+keywords = ["mediainfo", "video", "audio", "metadata"]
+categories = ["multimedia", "parsing"]
+build = "build.rs"
+exclude = ["tests/*"]
+
+[workspace]
+members = ["tools/download_library"]
+resolver = "2"
+
+[dependencies]
+quick-xml = "0.31"
+libloading = "0.8"
+widestring = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+thiserror = "1.0"
+log = "0.4"
+
+[dev-dependencies]
+tempfile = "3.8"
+tiny_http = "0.12"
+reqwest = { version = "0.12", features = ["blocking", "rustls-tls"] }
+
+[features]
+default = ["bundled"]
+bundled = []
+
+[build-dependencies]
+download_library = { path = "tools/download_library" }

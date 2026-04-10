@@ -1,0 +1,144 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in rsmediainfo
+title: "[Bug]: "
+labels: ["C-bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please fill out the sections below so we can reproduce and fix the issue.
+
+  - type: input
+    id: rsmediainfo-version
+    attributes:
+      label: rsmediainfo Version
+      description: |
+        Which version of rsmediainfo are you using? You can find this in your `Cargo.toml` or by running:
+        ```
+        cargo tree -p rsmediainfo
+        ```
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: mediainfo-version
+    attributes:
+      label: MediaInfo Library Version
+      description: |
+        Which version of the MediaInfo shared library are you loading? Use `mediainfo --Version` for a system install, or note "bundled" if you are using the default `bundled` feature.
+      placeholder: "bundled / 24.05"
+    validations:
+      required: true
+
+  - type: input
+    id: rust-version
+    attributes:
+      label: Rust Version
+      description: |
+        Output of `rustc --version`.
+      placeholder: "rustc 1.85.0 (a7c28cbb0 2025-02-20)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      description: Which platform(s) does this occur on?
+      multiple: true
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: features
+    attributes:
+      label: Enabled Features
+      description: Which optional features do you have enabled? (e.g. `bundled`, or "default")
+      placeholder: "default"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: input-source
+    attributes:
+      label: Input Source
+      description: How is the media being loaded?
+      multiple: true
+      options:
+        - File path (parse_path)
+        - Reader (parse_from_reader)
+        - In-memory buffer
+        - Remote URL
+        - Pre-generated XML (from_xml)
+        - Not input-specific
+    validations:
+      required: true
+
+  - type: dropdown
+    id: media-kind
+    attributes:
+      label: Media Kind
+      description: What kind of media is affected? Select all that apply.
+      multiple: true
+      options:
+        - Video container (MP4, MKV, AVI, MOV, …)
+        - Audio container (MP3, FLAC, WAV, …)
+        - Image
+        - Subtitle / caption
+        - Streaming / playlist
+        - Not format-specific
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug. Include any error messages or panics.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: |
+        Provide a minimal code example or steps that reproduce the behavior. If you can share the media file that triggers the issue, please attach it or link to it.
+      placeholder: |
+        ```rust
+        let info = rsmediainfo::MediaInfo::parse_path("video.mp4")?;
+        println!("{:?}", info.tracks());
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: |
+        Any other context that might be helpful: stack traces, related issues, file details (codec, container, source), or screenshots.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: duplicate-check
+    attributes:
+      label: Checklist
+      options:
+        - label: I have searched the existing issues and this has not been reported before
+          required: true

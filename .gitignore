@@ -1,0 +1,8 @@
+# Rust build artifacts
+/target/
+
+# Cargo lock (library crate — downstream resolves its own dependencies)
+Cargo.lock
+
+# Cargo backup files
+*.rs.bk
