@@ -37,6 +37,7 @@ fn main() {
 
     println!("cargo:rerun-if-env-changed=RS_MEDIAINFO_SKIP_DOWNLOAD");
     println!("cargo:rerun-if-env-changed=RS_MEDIAINFO_DOWNLOAD_TIMEOUT");
+    println!("cargo:rerun-if-env-changed=RS_MEDIAINFO_CACHE_DIR");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_else(|_| env::consts::OS.to_string());
     let target_arch =
@@ -63,7 +64,9 @@ fn main() {
         .unwrap_or(false);
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("missing OUT_DIR"));
-    let cache_dir = out_dir.join("mediainfo-cache");
+    let cache_dir = env::var("RS_MEDIAINFO_CACHE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| out_dir.join("mediainfo-cache"));
     let bundled_dir = out_dir.join("mediainfo");
 
     let has_cache_library = has_library_files(&cache_dir, platform);
@@ -269,6 +272,29 @@ fn expected_hash(platform: Platform, arch: Arch) -> Option<&'static str> {
 }
 
 fn download_to_file(url: &str, output: &Path, timeout: u64) -> DownloadResult<()> {
+    const MAX_ATTEMPTS: u32 = 3;
+    let mut last_err: Option<Box<dyn std::error::Error>> = None;
+
+    for attempt in 1..=MAX_ATTEMPTS {
+        match try_download(url, output, timeout) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if attempt < MAX_ATTEMPTS {
+                    let delay = 1u64 << attempt;
+                    println!(
+                        "cargo:warning=Download attempt {attempt}/{MAX_ATTEMPTS} failed: {err}; retrying in {delay}s"
+                    );
+                    std::thread::sleep(std::time::Duration::from_secs(delay));
+                }
+                last_err = Some(err);
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| "unknown download error".into()))
+}
+
+fn try_download(url: &str, output: &Path, timeout: u64) -> DownloadResult<()> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout))
         .build()?;
