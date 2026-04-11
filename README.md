@@ -22,6 +22,7 @@
 - **Multiple output formats** — text, JSON, XML, or `%`-delimited templates straight from the library
 - **Pre-parsed XML** — build a `MediaInfo` from an existing XML payload with no shared library required
 - **Bundled library** — optional download of the MediaInfo shared library at build time
+- **Reusable context** — `MediaInfoContext` loads the shared library once and reuses it across many parse calls for batch workloads
 - **Configurable parsing** — parse speed, completion level, cover art, custom library options, encoding error policy
 - **Typed errors** — every failure mode of the underlying library surfaced through `MediaInfoError`
 - **Thread-safe** — internal serialization keeps the library's global option store deterministic across threads
@@ -30,10 +31,10 @@
 
 ```toml
 [dependencies]
-rsmediainfo = "0.1.0"
+rsmediainfo = "0.2.0"
 
 # Use a system-installed MediaInfo library instead of the bundled one:
-# rsmediainfo = { version = "0.1.0", default-features = false }
+# rsmediainfo = { version = "0.2.0", default-features = false }
 ```
 
 ## Feature Flags
@@ -42,7 +43,7 @@ rsmediainfo = "0.1.0"
 |:---|:---|
 | `bundled` | Download the MediaInfo shared library for the target platform during the build (enabled by default) |
 
-> See the [`examples/`](examples/) directory for parsing from paths, readers, URLs, raw output, and pre-generated XML.
+> See the [`examples/`](examples/) directory for parsing from paths, readers, URLs, raw output, pre-generated XML, and batch parsing through a reusable `MediaInfoContext`.
 
 ## License
 

@@ -1,6 +1,6 @@
 //! End-to-end behavioral tests covering the public parse pipeline.
 
-use rsmediainfo::{MediaInfo, MediaInfoError, ParseOptions, ParseOutput};
+use rsmediainfo::{MediaInfo, MediaInfoContext, MediaInfoError, ParseOptions, ParseOutput};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::PathBuf;
@@ -1036,4 +1036,86 @@ fn test_parse_url() {
     let url = format!("http://{}/sample.mkv", addr);
     let mi = MediaInfo::parse_media_info(&url).expect("Failed to parse URL");
     assert_eq!(mi.tracks().len(), 3, "Expected 3 tracks from URL");
+}
+
+/// Verifies URL parsing works through a reusable [`MediaInfoContext`].
+#[test]
+#[ignore = "Requires libmediainfo installation"]
+fn test_context_url_parse() {
+    // Mirror of `test_parse_url` but driven through a shared context
+    // so the URL parse path also exercises the reuse-friendly code.
+    let data = std::fs::read(test_file("sample.mkv")).expect("Failed to read sample.mkv");
+
+    let server = Server::http("127.0.0.1:0").expect("Failed to start HTTP server");
+    let addr = server.server_addr().to_string();
+
+    std::thread::spawn(move || {
+        if let Ok(request) = server.recv() {
+            let response = Response::from_data(data);
+            let _ = request.respond(response);
+        }
+    });
+
+    let url = format!("http://{}/sample.mkv", addr);
+    let ctx = MediaInfoContext::new().expect("Failed to construct context");
+    let mi = ctx
+        .parse_media_info(url.as_str())
+        .expect("Failed to parse URL through context");
+    assert_eq!(
+        mi.tracks().len(),
+        3,
+        "Expected 3 tracks from URL via context"
+    );
+}
+
+/// Verifies parsing from many threads through a shared context produces consistent results.
+#[test]
+#[ignore = "Requires libmediainfo installation"]
+fn test_thread_safety_context() {
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    let path = test_file("sample.mp4");
+    let ctx = Arc::new(MediaInfoContext::new().expect("Failed to construct context"));
+
+    let expected = ctx
+        .parse_media_info_path(&path)
+        .expect("Failed to parse expected result");
+    let expected_data = expected.to_data();
+
+    let results = Arc::new(Mutex::new(Vec::new()));
+    let mut handles = vec![];
+
+    for _ in 0..100 {
+        let path_clone = path.clone();
+        let ctx_clone = Arc::clone(&ctx);
+        let results_clone = Arc::clone(&results);
+
+        let handle = thread::spawn(move || {
+            if let Ok(mi) = ctx_clone.parse_media_info_path(&path_clone) {
+                let data = mi.to_data();
+                results_clone.lock().unwrap().push(data);
+            }
+        });
+        handles.push(handle);
+    }
+
+    for handle in handles {
+        handle.join().expect("Thread panicked");
+    }
+
+    let results_vec = results.lock().unwrap();
+    assert_eq!(
+        results_vec.len(),
+        100,
+        "All 100 threads should produce results through the shared context"
+    );
+
+    for (i, result) in results_vec.iter().enumerate() {
+        assert_eq!(
+            result, &expected_data,
+            "Thread {} produced different result through the shared context",
+            i
+        );
+    }
 }

@@ -102,3 +102,24 @@ fn test_library_not_found_format_includes_every_attempted_name() {
         );
     }
 }
+
+#[test]
+fn test_library_mismatch_error_format() {
+    // The Display impl must surface both the context library and the
+    // conflicting requested library so the caller can tell exactly
+    // which override was rejected.
+    let err =
+        MediaInfoError::library_mismatch("/usr/lib/libmediainfo.so", "/opt/custom/libmediainfo.so");
+    let msg = err.to_string();
+    assert!(msg.contains("/usr/lib/libmediainfo.so"));
+    assert!(msg.contains("/opt/custom/libmediainfo.so"));
+    assert!(msg.contains("does not match context library"));
+}
+
+#[test]
+fn test_library_mismatch_matches_variant() {
+    // Callers should be able to pattern-match the variant directly to
+    // surface a structured error at the API boundary.
+    let err = MediaInfoError::library_mismatch("a.so", "b.so");
+    assert!(matches!(err, MediaInfoError::LibraryMismatch { .. }));
+}

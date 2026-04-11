@@ -124,6 +124,26 @@ pub enum MediaInfoError {
     /// in the buffer-protocol path. Wraps the underlying [`std::io::Error`].
     #[error("I/O error: {0}")]
     IoError(#[from] std::io::Error),
+
+    /// A parse call on a [`MediaInfoContext`](crate::MediaInfoContext)
+    /// was given [`ParseOptions`](crate::ParseOptions) whose
+    /// `library_file` or `library_search_dir` would require a different
+    /// shared library than the one the context already loaded.
+    ///
+    /// A context is bound to a single library for its lifetime — if the
+    /// caller needs a different library, they should build a separate
+    /// context via
+    /// [`MediaInfoContext::with_library_file`](crate::MediaInfoContext::with_library_file)
+    /// or
+    /// [`MediaInfoContext::with_library_search_dir`](crate::MediaInfoContext::with_library_search_dir).
+    #[error("requested library '{requested}' does not match context library '{context}'")]
+    LibraryMismatch {
+        /// The library path the context was constructed with, or an
+        /// empty path when the context used the default search order.
+        context: PathBuf,
+        /// The conflicting library path the parse call requested.
+        requested: PathBuf,
+    },
 }
 
 impl MediaInfoError {
@@ -181,6 +201,31 @@ impl MediaInfoError {
     /// Builds a [`MediaInfoError::XmlParseError`] from a free-form message.
     pub fn xml_parse_error<S: Into<String>>(message: S) -> Self {
         MediaInfoError::XmlParseError(message.into())
+    }
+
+    /// Builds a [`MediaInfoError::LibraryMismatch`] from the context
+    /// library path and the conflicting requested library path.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use rsmediainfo::MediaInfoError;
+    ///
+    /// let err = MediaInfoError::library_mismatch(
+    ///     "/usr/lib/libmediainfo.so",
+    ///     "/opt/custom/libmediainfo.so",
+    /// );
+    /// assert!(err.to_string().contains("/opt/custom/libmediainfo.so"));
+    /// ```
+    pub fn library_mismatch<C, R>(context: C, requested: R) -> Self
+    where
+        C: Into<PathBuf>,
+        R: Into<PathBuf>,
+    {
+        MediaInfoError::LibraryMismatch {
+            context: context.into(),
+            requested: requested.into(),
+        }
     }
 }
 
