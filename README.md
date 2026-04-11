@@ -9,6 +9,8 @@
     <a href="https://docs.rs/rsmediainfo"><img src="https://img.shields.io/docsrs/rsmediainfo" alt="docs.rs"></a>
     &nbsp;&nbsp;
     <a href="LICENSE-MIT"><img src="https://img.shields.io/crates/l/rsmediainfo.svg" alt="License"></a>
+    &nbsp;&nbsp;
+    <img src="https://img.shields.io/badge/MSRV-1.88-blue.svg" alt="MSRV 1.88">
   </p>
 </p>
 
