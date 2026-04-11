@@ -517,6 +517,14 @@ pub fn reset_default_context() {
 /// handle to query `Info_Version`, and parsing the resulting version
 /// string into a [`LibVersion`]. The returned tuple lets the caller
 /// build a [`LoadedLibrary`] once and reuse it across many parses.
+///
+/// The throwaway probe handle used to read `Info_Version` issues
+/// `MediaInfo_New` and `MediaInfo_Delete` calls, which are not
+/// thread-safe on every libmediainfo build. To avoid racing against an
+/// in-flight parse on another thread, this function takes the global
+/// parse lock for the duration of the probe. Callers **must not**
+/// already hold the parse lock when calling this function, or the
+/// second acquisition will deadlock.
 fn load_library_full(
     library_file: Option<&Path>,
     library_search_dir: Option<&Path>,
@@ -533,9 +541,10 @@ fn load_library_full(
 
     let lib = Arc::new(MediaInfoLib::load_from_paths(&paths)?);
 
-    // Probe the library version through a throwaway handle so the
-    // returned `LibVersion` can feed downstream feature gating without
-    // any caller ever having to re-query it.
+    // Serialize the probe with any concurrent parse. The probe handle
+    // drops before the guard is released, so both `MediaInfo_New` and
+    // `MediaInfo_Delete` happen inside the locked region.
+    let _parse_guard = parse_lock();
     let probe_handle = MediaInfoHandle::new(lib.clone());
     let version_str = probe_handle.option("Info_Version", "");
 
@@ -949,16 +958,20 @@ impl MediaInfo {
         filename: P,
         options: &ParseOptions,
     ) -> Result<String> {
-        let _parse_guard = parse_lock();
-
-        // When the caller pins the library path or search directory,
-        // honor the v0.1.0 contract by loading a fresh library for this
-        // call instead of reusing the cached default context.
+        // The library must be resolved BEFORE we acquire the parse
+        // lock: `load_library_full` and `default_context` both take
+        // the parse lock internally to serialize their probe handles,
+        // so entering them while already holding it would deadlock.
         if options.library_file.is_some() || options.library_search_dir.is_some() {
+            // Honor the v0.1.0 contract: when the caller pins the
+            // library path or search directory, load a fresh library
+            // for this call instead of reusing the cached default
+            // context.
             let (lib, version_number, version) = load_library_full(
                 options.library_file.as_deref(),
                 options.library_search_dir.as_deref(),
             )?;
+            let _parse_guard = parse_lock();
             let loaded = LoadedLibrary {
                 lib: &lib,
                 version,
@@ -968,6 +981,7 @@ impl MediaInfo {
         }
 
         let ctx = default_context()?;
+        let _parse_guard = parse_lock();
         let loaded = ctx.loaded();
         Self::parse_to_string_internal_unlocked(&loaded, filename, options)
     }
@@ -1013,13 +1027,15 @@ impl MediaInfo {
     }
 
     fn parse_to_string_from_url(url: &str, options: &ParseOptions) -> Result<String> {
-        let _parse_guard = parse_lock();
-
+        // Resolve the library before taking the parse lock so the
+        // inner probe-handle serialization in `load_library_full` /
+        // `default_context` does not re-enter the lock.
         if options.library_file.is_some() || options.library_search_dir.is_some() {
             let (lib, version_number, version) = load_library_full(
                 options.library_file.as_deref(),
                 options.library_search_dir.as_deref(),
             )?;
+            let _parse_guard = parse_lock();
             let loaded = LoadedLibrary {
                 lib: &lib,
                 version,
@@ -1029,6 +1045,7 @@ impl MediaInfo {
         }
 
         let ctx = default_context()?;
+        let _parse_guard = parse_lock();
         let loaded = ctx.loaded();
         Self::parse_to_string_from_url_unlocked(&loaded, url, options)
     }
@@ -1190,13 +1207,15 @@ impl MediaInfo {
         reader: &mut R,
         options: &ParseOptions,
     ) -> Result<String> {
-        let _parse_guard = parse_lock();
-
+        // Resolve the library before taking the parse lock so the
+        // inner probe-handle serialization in `load_library_full` /
+        // `default_context` does not re-enter the lock.
         if options.library_file.is_some() || options.library_search_dir.is_some() {
             let (lib, version_number, version) = load_library_full(
                 options.library_file.as_deref(),
                 options.library_search_dir.as_deref(),
             )?;
+            let _parse_guard = parse_lock();
             let loaded = LoadedLibrary {
                 lib: &lib,
                 version,
@@ -1206,6 +1225,7 @@ impl MediaInfo {
         }
 
         let ctx = default_context()?;
+        let _parse_guard = parse_lock();
         let loaded = ctx.loaded();
         Self::parse_reader_to_string_internal_unlocked(&loaded, reader, options)
     }
