@@ -13,10 +13,6 @@ categories = ["multimedia", "parsing"]
 build = "build.rs"
 exclude = ["tests/*"]
 
-[workspace]
-members = ["tools/download_library"]
-resolver = "2"
-
 [dependencies]
 quick-xml = "0.31"
 libloading = "0.8"
@@ -40,4 +36,9 @@ default = ["bundled"]
 bundled = []
 
 [build-dependencies]
-download_library = { path = "tools/download_library" }
+blake2 = "0.10"
+reqwest = { version = "0.12", features = ["blocking", "rustls-tls"] }
+tar = "0.4"
+tempfile = "3.10"
+zip = "2.1"
+bzip2 = "0.4"

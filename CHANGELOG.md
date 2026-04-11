@@ -1,3 +1,3 @@
-# 0.1.0 (April 10, 2026)
+# 0.1.0 (April 11, 2026)
 
 - Initial crate release
