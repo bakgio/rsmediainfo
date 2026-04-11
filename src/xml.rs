@@ -7,8 +7,8 @@
 
 use crate::error::{EncodingErrorMode, MediaInfoError, Result};
 use crate::track::{AttributeValue, Track};
-use quick_xml::events::Event;
 use quick_xml::Reader;
+use quick_xml::events::Event;
 use std::fmt::Write;
 
 /// Converts bytes to a string using the specified encoding error mode.
@@ -267,26 +267,25 @@ fn parse_xml_str_with_encoding(xml: &str, encoding_mode: EncodingErrorMode) -> R
                         inside_file = false;
                     }
                     _ => {
-                        if track_depth == 1 {
-                            if let (Some(ref mut track), Some(ref element_name)) =
+                        if track_depth == 1
+                            && let (Some(track), Some(element_name)) =
                                 (&mut current_track, &current_element_name)
-                            {
-                                if current_element_has_text {
-                                    let text = current_element_text.take().unwrap_or_default();
-                                    apply_attribute_value(
-                                        track,
-                                        element_name,
-                                        Some(text),
-                                        &mut repeated_attributes,
-                                    );
-                                } else {
-                                    apply_attribute_value(
-                                        track,
-                                        element_name,
-                                        None,
-                                        &mut repeated_attributes,
-                                    );
-                                }
+                        {
+                            if current_element_has_text {
+                                let text = current_element_text.take().unwrap_or_default();
+                                apply_attribute_value(
+                                    track,
+                                    element_name,
+                                    Some(text),
+                                    &mut repeated_attributes,
+                                );
+                            } else {
+                                apply_attribute_value(
+                                    track,
+                                    element_name,
+                                    None,
+                                    &mut repeated_attributes,
+                                );
                             }
                         }
 
@@ -367,7 +366,7 @@ fn apply_attribute_value(
 }
 
 fn append_other_value(track: &mut Track, other_key: &str, value: String) {
-    if let Some(AttributeValue::List(ref mut list)) = track.attributes_mut().get_mut(other_key) {
+    if let Some(AttributeValue::List(list)) = track.attributes_mut().get_mut(other_key) {
         list.push(value);
         return;
     }

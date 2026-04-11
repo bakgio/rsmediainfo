@@ -239,12 +239,24 @@ fn compressed_file_name(platform: Platform, arch: Arch) -> DownloadResult<String
 
 fn expected_hash(platform: Platform, arch: Arch) -> Option<&'static str> {
     match (platform, arch) {
-        (Platform::Linux, Arch::X86_64) => Some("91e05454e84e843451bd00edb05c18037c6bf7586cbdcd4dec5178ddf309d81b639b6e9c4d5bf2cbb77f90b69061f427544521b21534dc94ca6761570cb708c7"),
-        (Platform::Linux, Arch::Arm64) => Some("b6a79f8afa78d22999691791283d274e457be10bee1e8a9c6a9af58752f05b4615b0d32d6b214379db519c73e59b7da85b7de05ea2be12163ee9a50e8017215f"),
-        (Platform::MacOs, Arch::X86_64) => Some("e706ce75e59e4eb9368d581a7312ce5b7bb22e701bf19beac8ba4e21845f9837be8f765f758a0de9570139ee5014a60f230b413f4fe92dfb48e0be7b80fe1aaf"),
-        (Platform::MacOs, Arch::Arm64) => Some("e706ce75e59e4eb9368d581a7312ce5b7bb22e701bf19beac8ba4e21845f9837be8f765f758a0de9570139ee5014a60f230b413f4fe92dfb48e0be7b80fe1aaf"),
-        (Platform::Windows, Arch::X86_64) => Some("03d503652c013fbf2cb8030747b07e5b2297b8ce4c50a893c013f193594d6cd6e3f36510191a65412da843f4083bcf6cb515b30a79f2114a4f2ab86ce7f4010f"),
-        (Platform::Windows, Arch::I386) => Some("a3e47b303a4520fc31a46dd694241a218bbdd39daabfa9c512f81e789260f0ebc21fd6ea86ba12da008de699ccdc045a8d6b2cee13e999837e250d5ca34f094a"),
+        (Platform::Linux, Arch::X86_64) => Some(
+            "91e05454e84e843451bd00edb05c18037c6bf7586cbdcd4dec5178ddf309d81b639b6e9c4d5bf2cbb77f90b69061f427544521b21534dc94ca6761570cb708c7",
+        ),
+        (Platform::Linux, Arch::Arm64) => Some(
+            "b6a79f8afa78d22999691791283d274e457be10bee1e8a9c6a9af58752f05b4615b0d32d6b214379db519c73e59b7da85b7de05ea2be12163ee9a50e8017215f",
+        ),
+        (Platform::MacOs, Arch::X86_64) => Some(
+            "e706ce75e59e4eb9368d581a7312ce5b7bb22e701bf19beac8ba4e21845f9837be8f765f758a0de9570139ee5014a60f230b413f4fe92dfb48e0be7b80fe1aaf",
+        ),
+        (Platform::MacOs, Arch::Arm64) => Some(
+            "e706ce75e59e4eb9368d581a7312ce5b7bb22e701bf19beac8ba4e21845f9837be8f765f758a0de9570139ee5014a60f230b413f4fe92dfb48e0be7b80fe1aaf",
+        ),
+        (Platform::Windows, Arch::X86_64) => Some(
+            "03d503652c013fbf2cb8030747b07e5b2297b8ce4c50a893c013f193594d6cd6e3f36510191a65412da843f4083bcf6cb515b30a79f2114a4f2ab86ce7f4010f",
+        ),
+        (Platform::Windows, Arch::I386) => Some(
+            "a3e47b303a4520fc31a46dd694241a218bbdd39daabfa9c512f81e789260f0ebc21fd6ea86ba12da008de699ccdc045a8d6b2cee13e999837e250d5ca34f094a",
+        ),
         _ => None,
     }
 }

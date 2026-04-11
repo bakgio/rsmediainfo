@@ -1,8 +1,8 @@
 [package]
 name = "rsmediainfo"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.79"
+edition = "2024"
+rust-version = "1.88"
 description = "Rust wrapper for MediaInfo library"
 authors = ["bakgio"]
 license = "MIT OR Apache-2.0"

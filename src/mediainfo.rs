@@ -1173,11 +1173,11 @@ impl MediaInfo {
         let path = format!("/{}", parts.next().unwrap_or(""));
         let mut host = host_port;
         let mut port = 80u16;
-        if let Some((left, right)) = host_port.rsplit_once(':') {
-            if right.chars().all(|c| c.is_ascii_digit()) {
-                host = left;
-                port = right.parse().ok()?;
-            }
+        if let Some((left, right)) = host_port.rsplit_once(':')
+            && right.chars().all(|c| c.is_ascii_digit())
+        {
+            host = left;
+            port = right.parse().ok()?;
         }
 
         let host_header = if host_port.contains(':') {
@@ -1331,10 +1331,10 @@ impl MediaInfo {
 
     fn default_library_search_dir() -> Option<PathBuf> {
         // Highest precedence: an explicit runtime override.
-        if let Ok(dir) = std::env::var("RS_MEDIAINFO_LIBRARY_DIR") {
-            if !dir.trim().is_empty() {
-                return Some(PathBuf::from(dir));
-            }
+        if let Ok(dir) = std::env::var("RS_MEDIAINFO_LIBRARY_DIR")
+            && !dir.trim().is_empty()
+        {
+            return Some(PathBuf::from(dir));
         }
 
         // Next: the directory the build script staged the bundled
@@ -1346,10 +1346,10 @@ impl MediaInfo {
         // Then: the directory containing the running executable, which
         // is the conventional place to ship a bundled library next to
         // the binary.
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                return Some(parent.to_path_buf());
-            }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(parent) = exe.parent()
+        {
+            return Some(parent.to_path_buf());
         }
 
         // Last resort: the current working directory.
@@ -1497,14 +1497,18 @@ mod tests {
         let key = "RS_MEDIAINFO_LIBRARY_DIR";
         let original = std::env::var(key).ok();
 
-        std::env::set_var(key, "/tmp/rsmediainfo-test");
+        unsafe {
+            std::env::set_var(key, "/tmp/rsmediainfo-test");
+        }
         let resolved = MediaInfo::default_library_search_dir();
         assert_eq!(resolved, Some(PathBuf::from("/tmp/rsmediainfo-test")));
 
-        if let Some(value) = original {
-            std::env::set_var(key, value);
-        } else {
-            std::env::remove_var(key);
+        unsafe {
+            if let Some(value) = original {
+                std::env::set_var(key, value);
+            } else {
+                std::env::remove_var(key);
+            }
         }
     }
 

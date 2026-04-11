@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use download_library::{
-    download_files, expected_library_names, expected_license_names, parse_arch, parse_platform,
-    Platform,
+    Platform, download_files, expected_library_names, expected_license_names, parse_arch,
+    parse_platform,
 };
 
 fn main() {
