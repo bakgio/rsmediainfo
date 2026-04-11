@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// Library version information.
 ///
@@ -168,6 +168,18 @@ pub struct ParseOptions {
     /// library version 19.9 and newer so the next call starts clean; on
     /// older builds it cannot, and a warning is logged through the
     /// `log` crate. Defaults to `None`.
+    ///
+    /// # Thread safety
+    ///
+    /// The `Reset` call used to restore the option store after a
+    /// custom-options parse mutates process-global state. The parse
+    /// pipeline serializes every call via an internal mutex, so
+    /// concurrent parses with custom options are safe in the sense
+    /// that they will not race against each other — but callers
+    /// should still be aware that custom options temporarily take
+    /// over the library's global option store for the duration of
+    /// each parse. Unrelated FFI callers in the same process that
+    /// bypass this crate's lock would observe the transient state.
     pub mediainfo_options: Option<HashMap<String, String>>,
 
     /// When `Some`, parse calls return a raw text payload in the
@@ -435,6 +447,105 @@ fn parse_lock() -> std::sync::MutexGuard<'static, ()> {
         .expect("parse lock poisoned")
 }
 
+/// Already-loaded MediaInfo library plus cached version metadata.
+///
+/// Passed into the `*_internal_unlocked` parse functions so they do not
+/// have to reload the shared library on every call. The lifetime borrows
+/// from either a [`MediaInfoContext`] or a transient load in the free
+/// function fallback path; the struct itself is a cheap stack value.
+struct LoadedLibrary<'a> {
+    lib: &'a Arc<MediaInfoLib>,
+    version: LibVersion,
+    version_number: &'a str,
+}
+
+/// Process-wide lazy default [`MediaInfoContext`].
+///
+/// `OnceLock` gives the single-initialization guarantee, the inner
+/// `RwLock<Option<...>>` lets [`MediaInfo::reset_default_context`] swap
+/// the stored value back to `None` so the next parse call rebuilds it.
+/// Reads on the happy path take a shared `RwLock::read` guard, which is
+/// effectively free on an uncontended lock.
+static DEFAULT_CONTEXT: OnceLock<RwLock<Option<Arc<MediaInfoContext>>>> = OnceLock::new();
+
+/// Returns the process-wide default [`MediaInfoContext`], constructing
+/// it on first call.
+///
+/// A load failure is returned to the caller directly rather than
+/// cached: subsequent calls will retry, which keeps the error path
+/// transparent for users who fix their environment mid-process.
+/// [`MediaInfo::reset_default_context`] can be used to force a retry
+/// after a successful context has been installed.
+fn default_context() -> Result<Arc<MediaInfoContext>> {
+    let lock = DEFAULT_CONTEXT.get_or_init(|| RwLock::new(None));
+
+    {
+        let guard = lock.read().expect("default context lock poisoned");
+        if let Some(ctx) = guard.as_ref() {
+            return Ok(Arc::clone(ctx));
+        }
+    }
+
+    let mut guard = lock.write().expect("default context lock poisoned");
+    if let Some(ctx) = guard.as_ref() {
+        return Ok(Arc::clone(ctx));
+    }
+
+    let ctx = Arc::new(MediaInfoContext::new()?);
+    *guard = Some(Arc::clone(&ctx));
+    Ok(ctx)
+}
+
+/// Drops the cached default [`MediaInfoContext`] so the next free
+/// function parse call rebuilds it from scratch.
+///
+/// This is the only way to recover from a library-load failure that
+/// was observed earlier in the process without restarting, or to pick
+/// up a new library copy that was installed after the first parse.
+pub fn reset_default_context() {
+    if let Some(lock) = DEFAULT_CONTEXT.get() {
+        let mut guard = lock.write().expect("default context lock poisoned");
+        *guard = None;
+    }
+}
+
+/// Loads the MediaInfo shared library and probes its version.
+///
+/// This is the one-time expensive work that used to run on every parse
+/// call: resolving the candidate library paths, calling `dlopen` (or the
+/// platform equivalent), binding every FFI symbol, creating a temporary
+/// handle to query `Info_Version`, and parsing the resulting version
+/// string into a [`LibVersion`]. The returned tuple lets the caller
+/// build a [`LoadedLibrary`] once and reuse it across many parses.
+fn load_library_full(
+    library_file: Option<&Path>,
+    library_search_dir: Option<&Path>,
+) -> Result<(Arc<MediaInfoLib>, String, LibVersion)> {
+    let search_dir = library_search_dir
+        .map(PathBuf::from)
+        .or_else(MediaInfo::default_library_search_dir);
+
+    let paths = if let Some(path) = library_file {
+        vec![path.to_path_buf()]
+    } else {
+        platform::get_library_paths(search_dir.as_deref())
+    };
+
+    let lib = Arc::new(MediaInfoLib::load_from_paths(&paths)?);
+
+    // Probe the library version through a throwaway handle so the
+    // returned `LibVersion` can feed downstream feature gating without
+    // any caller ever having to re-query it.
+    let probe_handle = MediaInfoHandle::new(lib.clone());
+    let version_str = probe_handle.option("Info_Version", "");
+
+    let version_number = MediaInfo::extract_version_number(&version_str)?;
+    let version =
+        LibVersion::parse(&version_number).ok_or(MediaInfoError::VersionDetectionFailed)?;
+
+    Ok((lib, version_number, version))
+}
+
 /// Return value of the parse entrypoints that accept arbitrary
 /// [`ParseOptions::output`] modes.
 ///
@@ -604,7 +715,27 @@ impl MediaInfo {
     /// }
     /// ```
     pub fn can_parse(library_file: Option<&Path>) -> bool {
-        Self::load_library(library_file, None).is_ok()
+        load_library_full(library_file, None).is_ok()
+    }
+
+    /// Drops the cached process-wide default [`MediaInfoContext`].
+    ///
+    /// Free parse functions on [`MediaInfo`] route through a lazily
+    /// initialized default context that stays alive for the process
+    /// lifetime after the first successful parse. Calling this function
+    /// releases the cached context so the next parse call rebuilds it
+    /// from scratch. Useful when:
+    ///
+    /// - The shared library was missing at the first call but has
+    ///   since been installed.
+    /// - The process intentionally installed a new library copy and
+    ///   wants new parses to pick it up.
+    /// - A test wants to force a clean default-context state between
+    ///   runs.
+    ///
+    /// This is a rare-path escape hatch. Most programs never need it.
+    pub fn reset_default_context() {
+        reset_default_context();
     }
 
     /// Loads the underlying library and returns its raw version string
@@ -636,7 +767,7 @@ impl MediaInfo {
     /// }
     /// ```
     pub fn library_version(library_file: Option<&Path>) -> Result<(String, LibVersion)> {
-        let (_handle, version_number, version) = Self::load_library(library_file, None)?;
+        let (_lib, version_number, version) = load_library_full(library_file, None)?;
         Ok((version_number, version))
     }
 
@@ -819,10 +950,30 @@ impl MediaInfo {
         options: &ParseOptions,
     ) -> Result<String> {
         let _parse_guard = parse_lock();
-        Self::parse_to_string_internal_unlocked(filename, options)
+
+        // When the caller pins the library path or search directory,
+        // honor the v0.1.0 contract by loading a fresh library for this
+        // call instead of reusing the cached default context.
+        if options.library_file.is_some() || options.library_search_dir.is_some() {
+            let (lib, version_number, version) = load_library_full(
+                options.library_file.as_deref(),
+                options.library_search_dir.as_deref(),
+            )?;
+            let loaded = LoadedLibrary {
+                lib: &lib,
+                version,
+                version_number: &version_number,
+            };
+            return Self::parse_to_string_internal_unlocked(&loaded, filename, options);
+        }
+
+        let ctx = default_context()?;
+        let loaded = ctx.loaded();
+        Self::parse_to_string_internal_unlocked(&loaded, filename, options)
     }
 
     fn parse_to_string_internal_unlocked<P: AsRef<Path>>(
+        loaded: &LoadedLibrary<'_>,
         filename: P,
         options: &ParseOptions,
     ) -> Result<String> {
@@ -832,16 +983,13 @@ impl MediaInfo {
         // Strings that look like URLs are routed straight to the URL
         // entrypoint rather than being interpreted as filesystem paths.
         if path_str.contains("://") {
-            return Self::parse_to_string_from_url_unlocked(&path_str, options);
+            return Self::parse_to_string_from_url_unlocked(loaded, &path_str, options);
         }
 
-        let (handle, version_number, version) = Self::load_library(
-            options.library_file.as_deref(),
-            options.library_search_dir.as_deref(),
-        )?;
+        let handle = MediaInfoHandle::new(loaded.lib.clone());
 
-        Self::configure_parse_options(&handle, &version, &version_number, options);
-        Self::configure_output_options(&handle, &version, options);
+        Self::configure_parse_options(&handle, &loaded.version, loaded.version_number, options);
+        Self::configure_output_options(&handle, &loaded.version, options);
 
         // Probe the filesystem first so missing-file errors surface as
         // FileNotFound rather than the more generic library parse error.
@@ -857,7 +1005,7 @@ impl MediaInfo {
 
         // Reset the global option store on library builds that support
         // it, so the next parse call starts from a clean slate.
-        if options.mediainfo_options.is_some() && version.supports_reset() {
+        if options.mediainfo_options.is_some() && loaded.version.supports_reset() {
             handle.option("Reset", "");
         }
 
@@ -866,20 +1014,37 @@ impl MediaInfo {
 
     fn parse_to_string_from_url(url: &str, options: &ParseOptions) -> Result<String> {
         let _parse_guard = parse_lock();
-        Self::parse_to_string_from_url_unlocked(url, options)
+
+        if options.library_file.is_some() || options.library_search_dir.is_some() {
+            let (lib, version_number, version) = load_library_full(
+                options.library_file.as_deref(),
+                options.library_search_dir.as_deref(),
+            )?;
+            let loaded = LoadedLibrary {
+                lib: &lib,
+                version,
+                version_number: &version_number,
+            };
+            return Self::parse_to_string_from_url_unlocked(&loaded, url, options);
+        }
+
+        let ctx = default_context()?;
+        let loaded = ctx.loaded();
+        Self::parse_to_string_from_url_unlocked(&loaded, url, options)
     }
 
-    fn parse_to_string_from_url_unlocked(url: &str, options: &ParseOptions) -> Result<String> {
-        let (handle, version_number, version) = Self::load_library(
-            options.library_file.as_deref(),
-            options.library_search_dir.as_deref(),
-        )?;
+    fn parse_to_string_from_url_unlocked(
+        loaded: &LoadedLibrary<'_>,
+        url: &str,
+        options: &ParseOptions,
+    ) -> Result<String> {
+        let handle = MediaInfoHandle::new(loaded.lib.clone());
 
-        Self::configure_parse_options(&handle, &version, &version_number, options);
-        Self::configure_output_options(&handle, &version, options);
+        Self::configure_parse_options(&handle, &loaded.version, loaded.version_number, options);
+        Self::configure_output_options(&handle, &loaded.version, options);
 
         if handle.open(url) == 0 {
-            if options.mediainfo_options.is_some() && version.supports_reset() {
+            if options.mediainfo_options.is_some() && loaded.version.supports_reset() {
                 handle.option("Reset", "");
             }
 
@@ -891,7 +1056,7 @@ impl MediaInfo {
                     "native URL opener could not handle {}; falling back to built-in HTTP fetch",
                     url
                 );
-                return Self::parse_url_via_http(url, options);
+                return Self::parse_url_via_http(loaded, url, options);
             }
 
             return Err(MediaInfoError::parse_error(url));
@@ -899,7 +1064,7 @@ impl MediaInfo {
 
         let output = handle.inform();
 
-        if options.mediainfo_options.is_some() && version.supports_reset() {
+        if options.mediainfo_options.is_some() && loaded.version.supports_reset() {
             handle.option("Reset", "");
         }
 
@@ -1026,10 +1191,27 @@ impl MediaInfo {
         options: &ParseOptions,
     ) -> Result<String> {
         let _parse_guard = parse_lock();
-        Self::parse_reader_to_string_internal_unlocked(reader, options)
+
+        if options.library_file.is_some() || options.library_search_dir.is_some() {
+            let (lib, version_number, version) = load_library_full(
+                options.library_file.as_deref(),
+                options.library_search_dir.as_deref(),
+            )?;
+            let loaded = LoadedLibrary {
+                lib: &lib,
+                version,
+                version_number: &version_number,
+            };
+            return Self::parse_reader_to_string_internal_unlocked(&loaded, reader, options);
+        }
+
+        let ctx = default_context()?;
+        let loaded = ctx.loaded();
+        Self::parse_reader_to_string_internal_unlocked(&loaded, reader, options)
     }
 
     fn parse_reader_to_string_internal_unlocked<R: ReadSeek + ?Sized>(
+        loaded: &LoadedLibrary<'_>,
         reader: &mut R,
         options: &ParseOptions,
     ) -> Result<String> {
@@ -1039,13 +1221,10 @@ impl MediaInfo {
         let file_size = reader.seek(SeekFrom::End(0))?;
         reader.seek(SeekFrom::Start(0))?;
 
-        let (handle, version_number, version) = Self::load_library(
-            options.library_file.as_deref(),
-            options.library_search_dir.as_deref(),
-        )?;
+        let handle = MediaInfoHandle::new(loaded.lib.clone());
 
-        Self::configure_parse_options(&handle, &version, &version_number, options);
-        Self::configure_output_options(&handle, &version, options);
+        Self::configure_parse_options(&handle, &loaded.version, loaded.version_number, options);
+        Self::configure_output_options(&handle, &loaded.version, options);
 
         handle.open_buffer_init(file_size, 0);
 
@@ -1114,17 +1293,21 @@ impl MediaInfo {
 
         // Reset the global option store on library builds that support
         // it, so the next parse call starts from a clean slate.
-        if options.mediainfo_options.is_some() && version.supports_reset() {
+        if options.mediainfo_options.is_some() && loaded.version.supports_reset() {
             handle.option("Reset", "");
         }
 
         Ok(output)
     }
 
-    fn parse_url_via_http(url: &str, options: &ParseOptions) -> Result<String> {
+    fn parse_url_via_http(
+        loaded: &LoadedLibrary<'_>,
+        url: &str,
+        options: &ParseOptions,
+    ) -> Result<String> {
         let bytes = Self::fetch_http_bytes(url).map_err(|_| MediaInfoError::parse_error(url))?;
         let mut cursor = std::io::Cursor::new(bytes);
-        Self::parse_reader_to_string_internal_unlocked(&mut cursor, options)
+        Self::parse_reader_to_string_internal_unlocked(loaded, &mut cursor, options)
     }
 
     fn fetch_http_bytes(url: &str) -> Result<Vec<u8>> {
@@ -1303,32 +1486,6 @@ impl MediaInfo {
             .map_err(|e| MediaInfoError::invalid_input(e.to_string()))
     }
 
-    fn load_library(
-        library_file: Option<&Path>,
-        library_search_dir: Option<&Path>,
-    ) -> Result<(MediaInfoHandle, String, LibVersion)> {
-        let search_dir = library_search_dir
-            .map(PathBuf::from)
-            .or_else(Self::default_library_search_dir);
-
-        let paths = if let Some(path) = library_file {
-            vec![path.to_path_buf()]
-        } else {
-            platform::get_library_paths(search_dir.as_deref())
-        };
-
-        let lib = Arc::new(MediaInfoLib::load_from_paths(&paths)?);
-
-        let handle = MediaInfoHandle::new(lib);
-        let version_str = handle.option("Info_Version", "");
-
-        let version_number = Self::extract_version_number(&version_str)?;
-        let version =
-            LibVersion::parse(&version_number).ok_or(MediaInfoError::VersionDetectionFailed)?;
-
-        Ok((handle, version_number, version))
-    }
-
     fn default_library_search_dir() -> Option<PathBuf> {
         // Highest precedence: an explicit runtime override.
         if let Ok(dir) = std::env::var("RS_MEDIAINFO_LIBRARY_DIR")
@@ -1452,6 +1609,368 @@ impl MediaInfo {
 
     fn emit_warning(message: &str) {
         warn!("{}", message);
+    }
+}
+
+/// Reusable parse context that loads the MediaInfo shared library once
+/// and reuses it across many parse calls.
+///
+/// Constructing a [`MediaInfoContext`] pays the one-time library load
+/// cost up front: candidate path resolution, `dlopen` (or the platform
+/// equivalent), FFI symbol binding, and version probing. Every parse
+/// call made through the context skips that work and only creates a
+/// fresh per-call handle, which is dramatically cheaper for batch
+/// workloads such as scanning a directory of media files.
+///
+/// A context is `Send + Sync` and `Clone` (the clone is cheap — the
+/// underlying library is shared via [`Arc`]). One context per process is
+/// the expected usage pattern; wrap it in an [`Arc`] and share it across
+/// a worker pool. Parse calls are still serialized internally by the
+/// global parse lock so the underlying library's process-wide option
+/// store stays deterministic even under heavy concurrency.
+///
+/// # Example
+///
+/// ```no_run
+/// use rsmediainfo::MediaInfoContext;
+///
+/// let ctx = MediaInfoContext::new()?;
+/// for path in &["a.mp4", "b.mkv", "c.mov"] {
+///     let info = ctx.parse_media_info_path(path)?;
+///     println!("{}: {} tracks", path, info.tracks().len());
+/// }
+/// # Ok::<(), rsmediainfo::MediaInfoError>(())
+/// ```
+#[derive(Clone)]
+pub struct MediaInfoContext {
+    lib: Arc<MediaInfoLib>,
+    version_number: String,
+    version: LibVersion,
+    library_file: Option<PathBuf>,
+}
+
+impl MediaInfoContext {
+    /// Constructs a new context using the default library search order.
+    ///
+    /// The resolver walks the following locations in order: the
+    /// `RS_MEDIAINFO_LIBRARY_DIR` environment variable, the
+    /// compile-time `RS_MEDIAINFO_BUNDLED_DIR` directory, the directory
+    /// containing the running executable, and finally the current
+    /// working directory. The first location that yields a loadable
+    /// library is used.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MediaInfoError::LibraryNotFound`] when no candidate
+    /// path can be opened, or [`MediaInfoError::VersionDetectionFailed`]
+    /// when the loaded library reports a version string the crate
+    /// cannot interpret.
+    pub fn new() -> Result<Self> {
+        Self::build(None, None)
+    }
+
+    /// Constructs a new context that loads the library from an explicit
+    /// path, bypassing the default search order entirely.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`MediaInfoContext::new`].
+    pub fn with_library_file<P: Into<PathBuf>>(path: P) -> Result<Self> {
+        let path = path.into();
+        Self::build(Some(path.as_path()), None)
+    }
+
+    /// Constructs a new context that searches a caller-supplied
+    /// directory for a bundled copy of the library before falling back
+    /// to the platform library search path.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`MediaInfoContext::new`].
+    pub fn with_library_search_dir<P: Into<PathBuf>>(dir: P) -> Result<Self> {
+        let dir = dir.into();
+        Self::build(None, Some(dir.as_path()))
+    }
+
+    fn build(library_file: Option<&Path>, library_search_dir: Option<&Path>) -> Result<Self> {
+        let (lib, version_number, version) = load_library_full(library_file, library_search_dir)?;
+        Ok(Self {
+            lib,
+            version_number,
+            version,
+            library_file: library_file.map(PathBuf::from),
+        })
+    }
+
+    /// Returns the parsed [`LibVersion`] of the loaded library.
+    pub fn library_version(&self) -> LibVersion {
+        self.version
+    }
+
+    /// Returns the raw version string reported by the loaded library
+    /// (typically something like `"25.10"`).
+    pub fn library_version_string(&self) -> &str {
+        &self.version_number
+    }
+
+    /// Returns the explicit library path the context was built with, or
+    /// `None` when the library was resolved through the default search
+    /// order.
+    pub fn library_file(&self) -> Option<&Path> {
+        self.library_file.as_deref()
+    }
+
+    /// Returns `true` because a context can only be constructed once
+    /// the library has successfully loaded.
+    pub fn can_parse(&self) -> bool {
+        true
+    }
+
+    fn loaded(&self) -> LoadedLibrary<'_> {
+        LoadedLibrary {
+            lib: &self.lib,
+            version: self.version,
+            version_number: &self.version_number,
+        }
+    }
+
+    /// Parses any supported source (path, URL, or reader) using the
+    /// default [`ParseOptions`].
+    ///
+    /// See [`MediaInfo::parse`] for the full behavior; this is the
+    /// context-bound equivalent.
+    pub fn parse<'a, S>(&self, source: S) -> Result<ParseOutput>
+    where
+        S: MediaInfoSource<'a>,
+    {
+        self.parse_with_options(source, &ParseOptions::default())
+    }
+
+    /// Parses any supported source with caller-supplied
+    /// [`ParseOptions`]. See [`MediaInfo::parse_with_options`] for the
+    /// full behavior.
+    pub fn parse_with_options<'a, S>(
+        &self,
+        source: S,
+        options: &ParseOptions,
+    ) -> Result<ParseOutput>
+    where
+        S: MediaInfoSource<'a>,
+    {
+        self.check_library_overrides(options)?;
+        let input = source.into_input();
+        self.parse_input_with_options(input, options)
+    }
+
+    /// Parses any supported source and returns the result as a
+    /// structured [`MediaInfo`] directly.
+    pub fn parse_media_info<'a, S>(&self, source: S) -> Result<MediaInfo>
+    where
+        S: MediaInfoSource<'a>,
+    {
+        self.parse_media_info_with_options(source, &ParseOptions::default())
+    }
+
+    /// Parses any supported source with caller-supplied
+    /// [`ParseOptions`] and returns the result as a structured
+    /// [`MediaInfo`] directly.
+    pub fn parse_media_info_with_options<'a, S>(
+        &self,
+        source: S,
+        options: &ParseOptions,
+    ) -> Result<MediaInfo>
+    where
+        S: MediaInfoSource<'a>,
+    {
+        if options.output.is_some() {
+            return Err(MediaInfoError::invalid_input(
+                "output is only supported by parse or parse_with_options",
+            ));
+        }
+
+        match self.parse_with_options(source, options)? {
+            ParseOutput::MediaInfo(mi) => Ok(mi),
+            ParseOutput::Output(_) => Err(MediaInfoError::invalid_input(
+                "output is only supported by parse or parse_with_options",
+            )),
+        }
+    }
+
+    /// Path-typed convenience wrapper around [`MediaInfoContext::parse`].
+    pub fn parse_path<P: AsRef<Path>>(&self, path: P) -> Result<ParseOutput> {
+        self.parse(path.as_ref())
+    }
+
+    /// Path-typed convenience wrapper around
+    /// [`MediaInfoContext::parse_with_options`].
+    pub fn parse_path_with_options<P: AsRef<Path>>(
+        &self,
+        path: P,
+        options: &ParseOptions,
+    ) -> Result<ParseOutput> {
+        self.parse_with_options(path.as_ref(), options)
+    }
+
+    /// Path-typed convenience wrapper around
+    /// [`MediaInfoContext::parse_media_info`].
+    pub fn parse_media_info_path<P: AsRef<Path>>(&self, path: P) -> Result<MediaInfo> {
+        self.parse_media_info(path.as_ref())
+    }
+
+    /// Path-typed convenience wrapper around
+    /// [`MediaInfoContext::parse_media_info_with_options`].
+    pub fn parse_media_info_path_with_options<P: AsRef<Path>>(
+        &self,
+        path: P,
+        options: &ParseOptions,
+    ) -> Result<MediaInfo> {
+        self.parse_media_info_with_options(path.as_ref(), options)
+    }
+
+    /// Parses any `Read + Seek` source using the default [`ParseOptions`].
+    pub fn parse_from_reader<R: ReadSeek + ?Sized>(&self, reader: &mut R) -> Result<ParseOutput> {
+        self.parse_from_reader_with_options(reader, &ParseOptions::default())
+    }
+
+    /// Parses any `Read + Seek` source with caller-supplied
+    /// [`ParseOptions`].
+    pub fn parse_from_reader_with_options<R: ReadSeek + ?Sized>(
+        &self,
+        reader: &mut R,
+        options: &ParseOptions,
+    ) -> Result<ParseOutput> {
+        self.check_library_overrides(options)?;
+        let _parse_guard = parse_lock();
+        let loaded = self.loaded();
+
+        if options.output.is_some() {
+            let output =
+                MediaInfo::parse_reader_to_string_internal_unlocked(&loaded, reader, options)?;
+            return Ok(ParseOutput::Output(output));
+        }
+
+        let output = MediaInfo::parse_reader_to_string_internal_unlocked(&loaded, reader, options)?;
+        let mi =
+            MediaInfo::from_xml_bytes_with_encoding(output.as_bytes(), options.encoding_errors)?;
+        Ok(ParseOutput::MediaInfo(mi))
+    }
+
+    /// Parses a path and returns the raw text output produced by the
+    /// underlying library.
+    pub fn parse_to_string<P: AsRef<Path>>(&self, path: P, output_format: &str) -> Result<String> {
+        let options = ParseOptions::new().output(output_format.to_string());
+        self.parse_to_string_with_options(path, &options)
+    }
+
+    /// Parses a path with caller-supplied [`ParseOptions`] and returns
+    /// the raw text output produced by the underlying library.
+    pub fn parse_to_string_with_options<P: AsRef<Path>>(
+        &self,
+        path: P,
+        options: &ParseOptions,
+    ) -> Result<String> {
+        self.check_library_overrides(options)?;
+        let _parse_guard = parse_lock();
+        let loaded = self.loaded();
+        MediaInfo::parse_to_string_internal_unlocked(&loaded, path.as_ref(), options)
+    }
+
+    /// Parses a reader and returns the raw text output produced by the
+    /// underlying library.
+    pub fn parse_reader_to_string<R: ReadSeek + ?Sized>(
+        &self,
+        reader: &mut R,
+        output_format: &str,
+    ) -> Result<String> {
+        let options = ParseOptions::new().output(output_format.to_string());
+        self.parse_reader_to_string_with_options(reader, &options)
+    }
+
+    /// Parses a reader with caller-supplied [`ParseOptions`] and
+    /// returns the raw text output produced by the underlying library.
+    pub fn parse_reader_to_string_with_options<R: ReadSeek + ?Sized>(
+        &self,
+        reader: &mut R,
+        options: &ParseOptions,
+    ) -> Result<String> {
+        self.check_library_overrides(options)?;
+        let _parse_guard = parse_lock();
+        let loaded = self.loaded();
+        MediaInfo::parse_reader_to_string_internal_unlocked(&loaded, reader, options)
+    }
+
+    /// Parses a pre-built [`MediaInfoInput`] using the default
+    /// [`ParseOptions`].
+    pub fn parse_input(&self, input: MediaInfoInput<'_>) -> Result<ParseOutput> {
+        self.parse_input_with_options(input, &ParseOptions::default())
+    }
+
+    /// Parses a pre-built [`MediaInfoInput`] with caller-supplied
+    /// [`ParseOptions`].
+    pub fn parse_input_with_options(
+        &self,
+        input: MediaInfoInput<'_>,
+        options: &ParseOptions,
+    ) -> Result<ParseOutput> {
+        self.check_library_overrides(options)?;
+
+        if options.output.is_some() {
+            let output = self.parse_input_to_string_with_options(input, options)?;
+            return Ok(ParseOutput::Output(output));
+        }
+
+        let output = self.parse_input_to_string_with_options(input, options)?;
+        let mi =
+            MediaInfo::from_xml_bytes_with_encoding(output.as_bytes(), options.encoding_errors)?;
+        Ok(ParseOutput::MediaInfo(mi))
+    }
+
+    fn parse_input_to_string_with_options(
+        &self,
+        input: MediaInfoInput<'_>,
+        options: &ParseOptions,
+    ) -> Result<String> {
+        let _parse_guard = parse_lock();
+        let loaded = self.loaded();
+        match input {
+            MediaInfoInput::Path(path) => {
+                MediaInfo::parse_to_string_internal_unlocked(&loaded, path, options)
+            }
+            MediaInfoInput::Url(url) => {
+                MediaInfo::parse_to_string_from_url_unlocked(&loaded, url, options)
+            }
+            MediaInfoInput::Reader(reader) => {
+                MediaInfo::parse_reader_to_string_internal_unlocked(&loaded, reader, options)
+            }
+        }
+    }
+
+    /// Rejects parse calls that would require a different shared
+    /// library than the one the context already loaded.
+    ///
+    /// The match is path-literal and does not canonicalise (the two
+    /// sides may differ by symlink resolution or relative-vs-absolute
+    /// spelling). Callers that need a different library should build a
+    /// separate context rather than trying to override through
+    /// [`ParseOptions`].
+    fn check_library_overrides(&self, options: &ParseOptions) -> Result<()> {
+        if let Some(requested) = options.library_file.as_deref()
+            && self.library_file.as_deref() != Some(requested)
+        {
+            return Err(MediaInfoError::library_mismatch(
+                self.library_file.clone().unwrap_or_default(),
+                requested,
+            ));
+        }
+
+        if let Some(requested_dir) = options.library_search_dir.as_deref() {
+            return Err(MediaInfoError::library_mismatch(
+                self.library_file.clone().unwrap_or_default(),
+                requested_dir,
+            ));
+        }
+
+        Ok(())
     }
 }
 

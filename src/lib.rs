@@ -15,6 +15,8 @@
 //! - structured track models with typed and dynamic attribute access
 //! - raw text, JSON, XML, and `%`-delimited template output formats
 //! - configurable parsing through [`ParseOptions`]
+//! - reusable [`MediaInfoContext`] for batch workloads that parse many
+//!   files in a row without repeating the shared library load cost
 //! - a typed error model ([`MediaInfoError`]) that surfaces every failure
 //!   mode of the underlying library through [`Result`]
 //! - cross-platform support (Windows, macOS, Linux) for both x86_64 and
@@ -59,6 +61,8 @@
 //!   value
 //! - `parse_xml` — construct a [`MediaInfo`] directly from a pre-generated
 //!   XML string with no shared library required at runtime
+//! - `batch_parse` — build a [`MediaInfoContext`] once and parse a list of
+//!   files through it without reloading the shared library
 //!
 //! Run any of them with `cargo run --example <name>`.
 //!
@@ -79,7 +83,8 @@ mod xml;
 
 pub use error::{EncodingErrorMode, MediaInfoError, Result};
 pub use mediainfo::{
-    MediaInfo, MediaInfoInput, MediaInfoSource, ParseOptions, ParseOutput, ReadSeek,
+    MediaInfo, MediaInfoContext, MediaInfoInput, MediaInfoSource, ParseOptions, ParseOutput,
+    ReadSeek,
 };
 pub use track::{AttributeValue, Track, TrackId};
 

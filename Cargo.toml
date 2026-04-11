@@ -1,6 +1,6 @@
 [package]
 name = "rsmediainfo"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Rust wrapper for MediaInfo library"
@@ -30,6 +30,11 @@ libc = "0.2"
 tempfile = "3.8"
 tiny_http = "0.12"
 reqwest = { version = "0.12", features = ["blocking", "rustls-tls"] }
+criterion = "0.5"
+
+[[bench]]
+name = "parse_overhead"
+harness = false
 
 [features]
 default = ["bundled"]
