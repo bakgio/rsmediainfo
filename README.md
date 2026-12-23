@@ -31,7 +31,7 @@
 
 ```toml
 [dependencies]
-rsmediainfo = "0.2.0"
+rsmediainfo = "0.3.0"
 ```
 
 ## Feature Flags
