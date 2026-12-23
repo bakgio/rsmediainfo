@@ -8,6 +8,24 @@
 use rsmediainfo::{Track, TrackId};
 
 #[test]
+fn wide_integer_access_is_exact_and_checked() {
+    let mut track = Track::new("General".into());
+    track.set_string("unique_id".into(), u128::MAX.to_string());
+    assert_eq!(track.get_u128("unique_id"), Some(u128::MAX));
+    assert_eq!(track.get_int("unique_id"), None);
+    assert_eq!(track.to_data()["unique_id"], u128::MAX.to_string());
+    track.set_int("size".into(), 42);
+    assert_eq!(track.get_u128("size"), Some(42));
+    track.set_int("size".into(), -1);
+    assert_eq!(track.get_u128("size"), None);
+    for text in ["-1", "3.5", "", "340282366920938463463374607431768211456"] {
+        track.set_string("size".into(), text.into());
+        assert_eq!(track.get_u128("size"), None);
+    }
+    assert_eq!(track.get_u128("missing"), None);
+}
+
+#[test]
 fn test_track_creation() {
     let track = Track::new("General".to_string());
     assert_eq!(track.track_type(), "General");
